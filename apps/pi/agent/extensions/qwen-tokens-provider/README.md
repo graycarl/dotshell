@@ -1,7 +1,7 @@
 # qwen-tokens provider 维护手册
 
 配套 [`index.ts`](./index.ts)。改模型、改价、加图像能力前先看这里。
-链接最后校验：2026-10-25（全部 200）。
+链接最后校验：2026-10-25（全部 200）。模型清单 / 单价核对：2026-11-27。
 
 ## 1. 这个 provider 到底是什么
 
@@ -12,6 +12,28 @@
 
 - `dashscope.aliyuncs.com/compatible-mode/v1` 是旧域名，同一后端（实测 `/models` 返回同一份列表）。文档统一用 `maas.qianwenaiapi.com`。
 - 拿 `sk-ws-` 的 key 打 Token Plan 的 `token-plan.*` 端点会直接 401，反之亦然。
+
+### 已接入的模型（清单核对：2026-11-27）
+
+对话模型（元数据写在 `index.ts` 的 `CHAT_MODELS`，`/model` 里能看到）：
+
+| 模型 id | 上下文 | maxTokens | ¥/M token（入 / 出 / 隐式缓存命中） | `reasoning_effort` 档位 |
+|---|---|---|---|---|
+| `qwen4-max` | 1M | 131,072（思考+回答合计 262,144） | 10 / 30 / 0.5 | low / high / xhigh（默认 high） |
+| `qwen3.8-max` | 1M | 131,072 | 12 / 36 / 1.5 | low / medium / xhigh |
+| `qwen3.8-flash` | 1M | 131,072 | 0.8 / 2.7 / 0.1 | low / medium / xhigh |
+| `deepseek-v4.1-flash` | 1M | 384,000 | 2 / 8 / 0.2（闲时 1 / 4 / 0.1） | low / medium / high / max |
+| `deepseek-v4-pro` | 1M | 384,000 | 12 / 24 / 1 | high / max |
+
+图像模型（`IMAGE_MODELS`，只走 codemode `models.generateImages`，元/张）：
+
+| 模型 id | 1K | 2K |
+|---|---|---|
+| `qwen-image-3.0-pro` | ¥0.25 | ¥0.5 |
+| `qwen-image-3.0` | ¥0.18 | ¥0.18 |
+| `qwen-image-2.1-turbo` | ¥0.1 | — |
+
+平台上还有这些「更新但未接」的候选，需要时按 §6 加：`qwen3.8-max-0902`（同价快照）、`qwen3.8-27b` / `qwen3.8-2.4t-a95b`（小尺寸）、`qwen3.8-omni-flash`（全模态）、`qwen-image-2.1-pro`（¥0.25/张，比 3.0 老）。
 
 ## 2. 平台文档（改模型 / 改参数必看）
 
@@ -160,4 +182,6 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
 - **图像 URL 只有 24 小时**：所以实现里拿到就立刻下载转 base64。
 - **`watermark` 默认会打「AI 生成」水印**：实现里显式 `watermark: false`。
 - **只有 codemode 能调图像模型**：`/model` 列表里不会出现，`--no-tools` 时也调不到。
+- **`qwen4-max` 走 DashScope 多模态端点**：官方说即使纯文本也不走文本端点，但 `compatible-mode/v1/chat/completions` 实测文本 / `strict` 工具 / 图片输入都正常，不用改调用方式。
+- **`preserve_thinking` 默认 true**：多轮工具调用时平台会保留历史 assistant 的思考，不要手动关掉，否则长程任务的工具参数容易退化。
 - **平台会下线模型**（如 `qwen3.8-max-preview` 自动路由到 `qwen3.8-max`）：长期不用会失效，price/思考档位也可能变，按 §6.1 复查。

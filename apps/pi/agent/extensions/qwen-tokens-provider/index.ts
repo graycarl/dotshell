@@ -57,6 +57,21 @@ const QWEN_LEVELS: LevelMap = {
   max: null,
 };
 
+/**
+ * qwen4-max：文档只开放 low / high / xhigh（默认 high），其余档位由平台自己映射
+ * （minimal→low、medium→high、max→xhigh），因此这里把 pi 的档位折到三档上。
+ * https://platform.qianwenai.com/docs/developer-guides/getting-started/latest-model
+ */
+const QWEN4_LEVELS: LevelMap = {
+  off: null,
+  minimal: "low",
+  low: "low",
+  medium: "high",
+  high: "high",
+  xhigh: "xhigh",
+  max: "xhigh",
+};
+
 const DEEPSEEK_FLASH_LEVELS: LevelMap = {
   off: null,
   minimal: null,
@@ -83,6 +98,7 @@ const DEEPSEEK_PRO_LEVELS: LevelMap = {
  * https://platform.qianwenai.com/docs/developer-guides/getting-started/model-prices
  *
  * 人民币单价（输入 / 输出 / 隐式缓存命中，元/百万 token）：
+ *   qwen4-max              10 / 30 / 0.5
  *   qwen3.8-max            12 / 36 / 1.5
  *   qwen3.8-flash          0.8 / 2.7 / 0.1
  *   deepseek-v4-pro        12 / 24 / 1
@@ -96,6 +112,19 @@ const DEEPSEEK_PRO_LEVELS: LevelMap = {
  * 再从价目页 / 思考模式页补上 cost 与 reasoning、thinkingLevelMap。
  */
 const CHAT_MODELS = [
+  {
+    id: "qwen4-max",
+    name: "Qwen4 Max",
+    reasoning: true,
+    thinkingLevelMap: QWEN4_LEVELS,
+    // 平台标注「文本生成 + 图像理解 + 视频理解」，图片输入实测 image_tokens > 0
+    input: ["text", "image"] as ("text" | "image")[],
+    cost: { input: 1.389, output: 4.167, cacheRead: 0.069, cacheWrite: 0 },
+    contextWindow: 1_000_000,
+    // 非思考上限 131,072；思考模式「思考 + 回答」合计 262,144，这里按非思考填
+    maxTokens: 131_072,
+    compat: QWEN_COMPAT,
+  },
   {
     id: "qwen3.8-max",
     name: "Qwen3.8 Max",
