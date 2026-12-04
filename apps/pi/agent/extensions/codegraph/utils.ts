@@ -30,16 +30,17 @@ function indexDirName(): string {
 }
 
 /**
- * Nearest directory at or above `startDir` that holds an index — the same root
- * resolution the CLI does, so a query run from a subdirectory (or with a file
- * path as the hint) syncs the right project.
+ * Find the nearest project index at or above `startDir`. Require a nonempty
+ * database file: ~/.codegraph can exist just for global CLI state. The CLI
+ * itself validates the database schema.
  */
 export function findCodeGraphRoot(startDir: string): string | null {
   const indexDir = indexDirName();
   let current = resolve(startDir);
   for (;;) {
     try {
-      if (statSync(join(current, indexDir)).isDirectory()) return current;
+      const database = statSync(join(current, indexDir, "codegraph.db"));
+      if (database.isFile() && database.size > 0) return current;
     } catch {
       /* not here — keep walking up */
     }

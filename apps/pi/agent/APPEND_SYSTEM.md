@@ -4,5 +4,7 @@
 - **代码搜索**: 探索代码内容时，如果 codegraph_xxx 系列工具存在则优先使用，否则回退成使用 rg / grep，确保搜索结果的准确性和效率。
 - **Github 操作**: 在进行 Github 相关操作时，请先阅读 github skill 的说明，确保正确使用 gh 命令行工具。
 - **Skill 使用**: Skill 文档中提到的所有相对路径，一般都是以 Skill 目录（SKILL.md 所在目录）为基准的相对路径，确保在使用时正确解析路径。
-- **Bash 超时**: 调用 bash 工具时尽量带 `timeout`（秒）；耗时不定的命令（构建、安装、测试、网络请求、hdc 等设备操作）必须带，一般 120，重活 600。禁止在前台启动常驻进程（dev server、watch、`tail -f`、`sleep` 等）；需要时用 `nohup CMD >/tmp/xxx.log 2>&1 &` 放到后台，再通过日志或轮询确认结果。交互式命令一律加非交互参数（`-y`/`--yes`/`-f`/`--no-pager`），不要用 `-it`。
+- **Bash 超时**: 调用 bash 工具时尽量带 `timeout`（秒）；耗时不定的命令（构建、安装、测试、网络请求、hdc 等设备操作）必须带，一般 120，重活 600。常驻进程（如 dev server、watcher）用 `server_start` 在后台启动，再用 `server_logs` 检查是否就绪。
+- **工具调用**: 如果只是并行执行多个互不依赖的工具调用，直接并行调用各工具，不要用 `codemode` 包一层。需要根据中间结果决定下一步、批量过滤或汇总输出，或用脚本处理数据时，再用 `codemode`。
+- **代码结构**: 充分使用「第一性原理」考虑代码框架设计，保持简洁干净。
 - **代码 Review**: 当用户在当前 Session（开发 Session）要求进行代码 Review 时，使用 subagent 并提供少量必要的指令来 Review，避免开发思路泄露给 Reviewer。尽量只从代码的角度进行 Review，不要让 subagent 自己测试运行。Review 需要同时考虑代码的简洁、标准、一致。如果当前代码已经存在 Pull Request，默认同时将 Review Comment 提交到 PR 中。
