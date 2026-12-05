@@ -37,6 +37,8 @@ import * as path from "node:path";
 
 export interface ServerRecord {
   name: string;
+  /** Session that started this run. Absent in legacy records. */
+  sessionId?: string;
   pid: number;
   command: string;
   cwd: string;
@@ -71,8 +73,17 @@ export interface ServerSummary {
   interactive: boolean;
 }
 
+export interface ListOptions {
+  scope?: "session" | "project";
+  includeExited?: boolean;
+}
+
 interface RegistryFile {
   servers: Record<string, ServerRecord>;
+}
+
+function sameRun(a: ServerRecord | undefined, b: ServerRecord): boolean {
+  return a !== undefined && a.pid === b.pid && a.startedAt === b.startedAt && a.sessionId === b.sessionId;
 }
 
 const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
@@ -120,6 +131,7 @@ function sleep(ms: number): Promise<void> {
 
 export class ServerManager {
   private rootDir = "";
+  private sessionId = "";
   private serversDir = "";
   private logsDir = "";
   private registryPath = "";
@@ -127,13 +139,13 @@ export class ServerManager {
   private changeListeners = new Set<() => void>();
 
   /** (Re)initialise for a project root. Called on every session_start. */
-  init(rootDir: string): void {
+  init(rootDir: string, sessionId: string): void {
     this.rootDir = rootDir;
+    this.sessionId = sessionId;
     this.serversDir = path.join(rootDir, ".pi", "servers");
     this.logsDir = path.join(this.serversDir, "logs");
     this.registryPath = path.join(this.serversDir, "registry.json");
     this.servers.clear();
-    this.loadFromDisk();
   }
 
   onChange(listener: () => void): () => void {
@@ -148,51 +160,40 @@ export class ServerManager {
   // ── Registry persistence ────────────────────────────────────────
 
   private readDisk(): RegistryFile {
-    if (!existsSync(this.registryPath)) return { servers: {} };
     try {
-      return JSON.parse(readFileSync(this.registryPath, "utf8")) as RegistryFile;
+      const data = JSON.parse(readFileSync(this.registryPath, "utf8")) as RegistryFile | null;
+      return { servers: data?.servers ?? {} };
     } catch {
-      return { servers: {} }; // corrupt registry — ignore rather than crash the session
+      return { servers: {} }; // missing or corrupt registry
     }
   }
 
-  private loadFromDisk(): void {
-    for (const record of Object.values(this.readDisk().servers ?? {})) {
-      if (record.state === "running" && !pidAlive(record.pid)) {
-        record.state = "exited";
-        record.exitedAt = record.exitedAt ?? new Date().toISOString();
-      } else if (
-        record.state === "exited" &&
-        record.psStart &&
-        pidAlive(record.pid) &&
-        psStartTime(record.pid) === record.psStart
-      ) {
-        // Marked exited but the very same process is still alive (e.g. the
-        // pid-reuse guard fired on a stale entry) — resurrect it.
-        record.state = "running";
-        delete record.exitedAt;
-        delete record.exitCode;
-        delete record.exitSignal;
-      }
+  private refreshFromDisk(): void {
+    const { servers } = this.readDisk();
+    for (const name of this.servers.keys()) {
+      if (!Object.hasOwn(servers, name)) this.servers.delete(name);
+    }
+    for (const record of Object.values(servers)) {
+      const managed = this.servers.get(record.name);
+      if (managed?.child && sameRun(managed.record, record)) continue;
       this.servers.set(record.name, { record });
     }
-    this.persist();
   }
 
-  /**
-   * Merge-then-write: re-read the registry and keep entries only other
-   * sessions know about (in-memory wins on name conflicts), so concurrent
-   * pi sessions on the same project don't erase each other's servers.
-   */
-  private persist(): void {
-    if (!this.registryPath) return;
-    mkdirSync(this.serversDir, { recursive: true });
-    const merged: Record<string, ServerRecord> = { ...this.readDisk().servers };
-    for (const [name, s] of this.servers) merged[name] = s.record;
-    for (const name of Object.keys(merged)) {
-      if (!this.servers.has(name)) this.servers.set(name, { record: merged[name]! });
+  /** Update only the affected runs; a delayed exit must not overwrite a replacement. */
+  private persist(records: ServerRecord[], replace = false): void {
+    const disk = this.readDisk();
+    let changed = false;
+    for (const record of records) {
+      if (!replace && !sameRun(disk.servers[record.name], record)) continue;
+      disk.servers[record.name] = record;
+      changed = true;
     }
-    const data: RegistryFile = { servers: merged };
+    if (changed) this.writeDisk(disk);
+  }
+
+  private writeDisk(data: RegistryFile): void {
+    mkdirSync(this.serversDir, { recursive: true });
     const tmp = `${this.registryPath}.tmp-${process.pid}`;
     writeFileSync(tmp, JSON.stringify(data, null, 2));
     renameSync(tmp, this.registryPath);
@@ -204,9 +205,10 @@ export class ServerManager {
     if (!NAME_RE.test(name)) {
       throw new Error(`Invalid server name "${name}" — use letters, digits, dash, underscore.`);
     }
+    this.refreshFromDisk();
     const existing = this.servers.get(name);
     if (existing && existing.record.state === "running") {
-      // Reconcile first: the recovered process may have died since init.
+      // Reconcile first: a recovered record can outlive the process.
       if (!existing.child && !pidAlive(existing.record.pid)) {
         existing.record.state = "exited";
         existing.record.exitedAt = existing.record.exitedAt ?? new Date().toISOString();
@@ -240,6 +242,7 @@ export class ServerManager {
 
     const record: ServerRecord = {
       name,
+      sessionId: this.sessionId,
       pid: child.pid ?? -1,
       command,
       cwd,
@@ -264,7 +267,7 @@ export class ServerManager {
       } catch {
         /* log file gone — ignore */
       }
-      this.persist();
+      this.persist([record], child.pid === undefined);
       this.emitChange();
     };
 
@@ -286,15 +289,18 @@ export class ServerManager {
     child.unref();
     (child.stdin as unknown as { unref?: () => void } | null)?.unref?.();
 
-    this.persist();
+    this.persist([record], true);
     this.emitChange();
     return record;
   }
 
   /** Stop a server. Defaults to SIGTERM, escalating to SIGKILL after a timeout. */
-  async stop(name: string, opts: { signal?: string; timeoutMs?: number } = {}): Promise<ServerRecord> {
+  async stop(name: string, opts: { signal?: string; timeoutMs?: number; sessionOnly?: boolean } = {}): Promise<ServerRecord> {
     const managed = this.mustGet(name);
     const { record } = managed;
+    if (opts.sessionOnly && record.sessionId !== this.sessionId) {
+      throw new Error(`Server "${name}" was not started by this session.`);
+    }
     if (record.state !== "running") return record;
 
     const signal = opts.signal ?? "SIGTERM";
@@ -326,22 +332,24 @@ export class ServerManager {
       record.exitSignal = escalated ? "SIGKILL" : signal;
       record.exitedAt = new Date().toISOString();
     }
-    this.persist();
+    this.persist([record]);
     this.emitChange();
     return record;
   }
 
-  /** Stop all running servers in parallel (used at quit). */
-  async stopAll(names: string[]): Promise<void> {
-    await Promise.all(
+  /** Stop selected session-owned servers in parallel (used at quit). */
+  async stopSessionServers(names: string[]): Promise<string[]> {
+    const results = await Promise.all(
       names.map(async (name) => {
         try {
-          await this.stop(name);
+          await this.stop(name, { sessionOnly: true });
+          return name;
         } catch {
-          /* already dead — fine */
+          return undefined;
         }
       }),
     );
+    return results.filter((name): name is string => name !== undefined);
   }
 
   /** Restart with the originally recorded command/cwd/env, appending to the same log. */
@@ -385,21 +393,25 @@ export class ServerManager {
 
   // ── Inspection ──────────────────────────────────────────────────
 
-  list(): ServerSummary[] {
+  list({ scope = "session", includeExited = false }: ListOptions = {}): ServerSummary[] {
+    this.refreshFromDisk();
+    const servers = [...this.servers.values()].filter(({ record }) =>
+      scope === "project" || record.sessionId === this.sessionId,
+    );
     // Reconcile state for recovered processes (no exit event without a handle).
-    let changed = false;
-    for (const { record } of this.servers.values()) {
+    const exited: ServerRecord[] = [];
+    for (const { record } of servers) {
       if (record.state === "running" && !pidAlive(record.pid)) {
         record.state = "exited";
         record.exitedAt = record.exitedAt ?? new Date().toISOString();
-        changed = true;
+        exited.push(record);
       }
     }
-    if (changed) {
-      this.persist();
+    if (exited.length > 0) {
+      this.persist(exited);
       this.emitChange();
     }
-    return [...this.servers.values()].map(({ record, child }) => ({
+    return servers.filter(({ record }) => includeExited || record.state === "running").map(({ record, child }) => ({
       name: record.name,
       state: record.state,
       pid: record.pid,
@@ -409,21 +421,6 @@ export class ServerManager {
       exitCode: record.exitCode,
       interactive: !!child && record.state === "running",
     }));
-  }
-
-  get(name: string): ManagedServer | undefined {
-    return this.servers.get(name);
-  }
-
-  /** Remove exited entries older than the given count, keeping the newest. */
-  pruneExited(keep = 5): void {
-    const exited = [...this.servers.values()].filter((s) => s.record.state === "exited");
-    if (exited.length <= keep) return;
-    exited.sort((a, b) => (a.record.exitedAt ?? "").localeCompare(b.record.exitedAt ?? ""));
-    for (const s of exited.slice(0, exited.length - keep)) {
-      this.servers.delete(s.record.name);
-    }
-    this.persist();
   }
 
   /** Read the last `lines` lines of a server's log, ANSI codes stripped. */
@@ -462,6 +459,7 @@ export class ServerManager {
   // ── Helpers ─────────────────────────────────────────────────────
 
   private mustGet(name: string): ManagedServer {
+    this.refreshFromDisk();
     const managed = this.servers.get(name);
     if (!managed) {
       const known = [...this.servers.keys()].join(", ") || "(none)";
@@ -484,7 +482,7 @@ export class ServerManager {
     if (!current || (record.psStart && current !== record.psStart)) {
       record.state = "exited";
       record.exitedAt = record.exitedAt ?? new Date().toISOString();
-      this.persist();
+      this.persist([record]);
       this.emitChange();
       throw new Error(
         `Server "${record.name}" is no longer running (pid ${record.pid} ${

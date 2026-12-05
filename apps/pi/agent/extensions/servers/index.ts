@@ -10,7 +10,7 @@
  * User-facing pieces:
  *   /servers            — overlay with status, logs, stop/restart keys
  *   footer widget       — "⚙ N servers" while anything is running
- *   quit prompt         — on `pi` quit, ask whether to stop running servers
+ *   quit prompt         — on `pi` quit, ask whether to stop this session's servers
  *                         (session switches / reloads keep them untouched)
  *
  * ctx lifetime: the footer widget is driven by a manager change listener that
@@ -43,8 +43,7 @@ export default function (pi: ExtensionAPI) {
       registerAllTools(pi, manager);
       toolsRegistered = true;
     }
-    manager.init(ctx.cwd);
-    manager.pruneExited();
+    manager.init(ctx.cwd, ctx.sessionManager.getSessionId());
     updateStatusWidget(ctx, manager);
     unsubscribeChange = manager.onChange(() => {
       // Last-resort net: a child exiting while pi tears the session down must
@@ -62,7 +61,7 @@ export default function (pi: ExtensionAPI) {
   // ── /servers command ─────────────────────────────────────────────
 
   pi.registerCommand("servers", {
-    description: "Show and manage background servers (logs, stop, restart)",
+    description: "Show and manage running servers started by this session (logs, stop, restart)",
     handler: async (_args, ctx) => {
       const servers = manager.list();
       if (ctx.mode !== "tui") {
@@ -70,7 +69,7 @@ export default function (pi: ExtensionAPI) {
           ? servers
               .map((s) => `${s.name} [${s.state}] pid=${s.pid} — ${s.command}`)
               .join("\n")
-          : "No servers running.";
+          : "No servers running for this session.";
         if (ctx.hasUI) ctx.ui.notify(text, "info");
         return;
       }
@@ -98,18 +97,22 @@ export default function (pi: ExtensionAPI) {
     if (event.reason !== "quit" || quitHandled) return;
     quitHandled = true;
 
-    const running = manager.list().filter((s) => s.state === "running");
+    const running = manager.list();
     if (running.length === 0) return;
 
     const toStop = await promptShutdownServers(running);
     const kept = running.filter((s) => !toStop.has(s.name));
     if (toStop.size > 0) {
-      await manager.stopAll([...toStop]);
-      process.stderr.write(`pi servers: stopped ${toStop.size} server(s): ${[...toStop].join(", ")}\n`);
+      const stopped = await manager.stopSessionServers([...toStop]);
+      if (stopped.length > 0) {
+        process.stderr.write(`pi servers: stopped ${stopped.length} server(s): ${stopped.join(", ")}\n`);
+      }
+      const skipped = [...toStop].filter((name) => !stopped.includes(name));
+      if (skipped.length > 0) process.stderr.write(`pi servers: could not stop: ${skipped.join(", ")}\n`);
     }
     if (kept.length > 0) {
       process.stderr.write(
-        `pi servers: left running: ${kept.map((s) => `${s.name} (pid ${s.pid})`).join(", ")} — manage via /servers or .pi/servers/\n`,
+        `pi servers: left running: ${kept.map((s) => `${s.name} (pid ${s.pid})`).join(", ")} — find them with server_list (scope: project)\n`,
       );
     }
   });

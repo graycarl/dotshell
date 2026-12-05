@@ -11,7 +11,7 @@
  * hang the shutdown forever. After the TUI stops, stdin is back in cooked
  * mode and a plain readline prompt works. When stdin is not usable
  * (signal-triggered quit, print/json/RPC modes), we cannot ask — the
- * caller stops everything to avoid silently leaking processes.
+ * caller stops this session's servers to avoid silently leaking processes.
  */
 
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -23,7 +23,7 @@ import { formatUptime, type ServerManager, type ServerSummary } from "./manager.
 
 export function updateStatusWidget(ctx: ExtensionContext, manager: ServerManager): void {
   if (ctx.mode !== "tui") return;
-  const n = manager.list().filter((s) => s.state === "running").length;
+  const n = manager.list().length;
   ctx.ui.setStatus("servers", n > 0 ? `⚙ ${n} server${n > 1 ? "s" : ""}` : undefined);
 }
 
@@ -229,19 +229,14 @@ export class ServersOverlay {
     lines.push("");
 
     if (this.rows.length === 0) {
-      lines.push(truncateToWidth(`  ${th.fg("dim", "No servers. Ask the agent to start one (server_start).")}`, width));
+      lines.push(truncateToWidth(`  ${th.fg("dim", "No running servers for this session.")}`, width));
     }
     this.rows.forEach((row, i) => {
       const s = row.summary;
       const cursor = i === this.selected ? th.fg("accent", "❯") : " ";
-      const state =
-        s.state === "running"
-          ? th.fg("success", "● running")
-          : th.fg("dim", `○ exited${s.exitCode != null ? `(${s.exitCode})` : ""}`);
-      const meta =
-        s.state === "running"
-          ? th.fg("muted", `pid=${s.pid} up=${s.uptimeMs != null ? formatUptime(s.uptimeMs) : "?"}${s.interactive ? "" : " no-stdin"}`)
-          : "";
+      const state = th.fg("success", "● running");
+      const uptime = s.uptimeMs != null ? formatUptime(s.uptimeMs) : "?";
+      const meta = th.fg("muted", `pid=${s.pid} up=${uptime}${s.interactive ? "" : " no-stdin"}`);
       lines.push(truncateToWidth(` ${cursor} ${th.fg("text", s.name)} ${state} ${meta}`, width));
       lines.push(truncateToWidth(`     ${th.fg("dim", `$ ${s.command}`)}`, width));
       if (row.lastLog) {

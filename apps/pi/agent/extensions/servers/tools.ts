@@ -4,7 +4,7 @@
  * Registers five tools under the "server" namespace so the agent can manage
  * long-lived dev servers without blocking the session:
  *   server_start  — spawn a server in the background, return immediately
- *   server_list   — show all servers with state / pid / uptime
+ *   server_list   — show this session's running servers by default
  *   server_logs   — read the tail of a server's log file
  *   server_stop   — stop (SIGTERM→SIGKILL), restart, or just send a signal
  *   server_send   — write text to a server's stdin
@@ -12,6 +12,7 @@
  * All process mechanics live in manager.ts; this file is schema + rendering.
  */
 
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -132,20 +133,30 @@ export function registerAllTools(pi: ExtensionAPI, manager: ServerManager): void
     namespace: TOOL_NAMESPACE,
     label: "Server List",
     description:
-      "List all servers known to this project (running and recently exited), with pid, uptime, exit code and command. " +
-      "'(no stdin)' marks servers started by a previous pi session — they can be stopped but not written to.",
-    promptSnippet: "List background servers and their state.",
-    parameters: Type.Object({}),
-    async execute(_toolCallId, _params, _signal, _onUpdate, _ctx) {
-      manager.pruneExited();
-      const servers = manager.list();
+      "List running servers started by this pi session, with pid, uptime and command. " +
+      "Set scope=project to list across sessions, and include_exited=true to also show exited records. " +
+      "'(no stdin)' marks recovered servers — they can be stopped but not written to.",
+    promptSnippet: "List this session's running servers; opt in to project scope or exited records.",
+    parameters: Type.Object({
+      scope: Type.Optional(StringEnum(["session", "project"] as const, {
+        description: "List servers from this session (default) or across the project.",
+      })),
+      include_exited: Type.Optional(Type.Boolean({ description: "Also list exited servers (default: false)." })),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+      const scope = params.scope ?? "session";
+      const servers = manager.list({ scope, includeExited: params.include_exited });
       if (servers.length === 0) {
-        return textResult("No servers. Use server_start to launch one.", { servers: [] });
+        const kind = params.include_exited ? "server records" : "running servers";
+        return textResult(`No ${kind} for this ${scope}.`, { servers: [] });
       }
       return textResult(servers.map(summaryLine).join("\n"), { servers });
     },
-    renderCall(_args, theme, _context) {
-      return new Text(theme.fg("toolTitle", theme.bold("≡ server_list")), 0, 0);
+    renderCall(args, theme, _context) {
+      let text = theme.fg("toolTitle", theme.bold("≡ server_list"));
+      if (args.scope === "project") text += theme.fg("dim", " scope=project");
+      if (args.include_exited) text += theme.fg("dim", " include_exited");
+      return new Text(text, 0, 0);
     },
     renderResult(result, options, theme, _context) {
       return renderTextResult(result, options, theme, 8);

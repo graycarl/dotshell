@@ -9,25 +9,27 @@
 | 工具 | 作用 |
 |---|---|
 | `server_start` | 后台启动服务，立即返回 pid 和日志路径 |
-| `server_list` | 列出所有服务：running/exited、pid、运行时长、命令 |
+| `server_list` | 默认只列当前 session 启动且仍在运行的服务；`scope: "project"` 跨 session 查看，`include_exited: true` 也显示已退出的记录 |
 | `server_logs` | 读日志尾部（ANSI 已剥离，超长截断并给出文件路径） |
 | `server_stop` | SIGTERM→SIGKILL 停止；`restart:true` 重启；`signal:"SIGHUP"` 只发信号 |
 | `server_send` | 向运行中服务的 stdin 写一行（仅本 pi 会话启动的服务） |
 
 **用户界面**:
 
-- `/servers` 命令：overlay 列表（状态/pid/时长/最近一行日志，自动刷新），按键 `l` 看日志、`d` 停止、`r` 重启、`Esc` 关闭
-- footer 状态栏：有服务运行时显示 `⚙ N servers`
-- 退出提示：退出 pi 进程时在终端提示「Stop them? [Y/n/pick]」——回车/15 秒超时 → 全部停止，`n` → 全部保留，`pick` → 逐个选择，Ctrl+D → 取消（全部保留）。session 切换（`/new` `/resume` `/fork`）和扩展 reload 不触发提示、不动进程
+- `/servers` 命令：只显示当前 session 启动且仍在运行的服务，按键 `l` 看日志、`d` 停止、`r` 重启、`Esc` 关闭
+- footer 状态栏：显示当前 session 的运行中服务数量（`⚙ N servers`）
+- 退出提示：只询问是否停止当前 session 启动且仍在运行的服务。「Stop them? [Y/n/pick]」——回车/15 秒超时 → 停止列出的服务，`n` → 全部保留，`pick` → 逐个选择，Ctrl+D → 取消（全部保留）。session 切换（`/new` `/resume` `/fork`）和扩展 reload 不触发提示、不动进程
 
 > 为什么提示是终端文本而不是 TUI 弹窗：pi 在交互式退出时**先停 TUI 再发 `session_shutdown`**,shutdown 处理器里弹 `ctx.ui` 对话框会永久卡住退出流程。TUI 停止后 stdin 已恢复 cooked 模式，所以用 readline 文本提示。
-> 无法提示时（SIGTERM/SIGHUP 信号退出、print/json/RPC 无 TTY)：默认**全部停止**并写 stderr 说明，避免悄悄残留进程。
+> 无法提示时（SIGTERM/SIGHUP 信号退出、print/json/RPC 无 TTY)：只停止当前 session 的服务并写 stderr 说明，其他 session 的服务不受影响。
 
 ## 工作原理
 
 - 进程以 `detached` 方式 spawn，stdout/stderr 追加写入 `.pi/servers/logs/<name>.log`,stdin 保持 pipe
 - 注册表：`.pi/servers/registry.json`（项目级，不入库——建议把 `.pi/servers/` 加进项目 `.gitignore`)
-- pi 崩溃 / reload / `/new` `/resume` `/fork` 切换 session 都**不会**动服务进程；新 session 通过注册表重新发现它们（可 stop/logs/signal,stdin 需 restart 后恢复）
+- 注册表记录启动方的 pi session ID，因此 reload 或 resume 到同一个 session 后，服务仍归该 session。旧版无 session ID 的记录只在项目范围内显示，不会被退出清理
+- pi 崩溃 / reload / `/new` `/resume` `/fork` 切换 session 都**不会**动服务进程。其他 session 可用 `server_list` 的 `scope: "project"` 查看并按名字管理；恢复来的进程不支持写 stdin，显式重启后才可写，且新进程归执行重启的 session
+- 已退出的服务可以按名字查日志，不必先打开 `include_exited`；注册表对每个名字只保留最新一次运行的记录，日志继续追加
 - 停止按**进程组**发送信号（`kill -pid`),dev server 派生的子进程一并清理；SIGTERM 5 秒超时后 SIGKILL
 - **pid 复用防护**：启动时记录进程启动时间（`ps lstart`)，对恢复来的进程发信号前重新校验，pid 已被无关进程复用时拒绝操作并把条目标记为 exited（宁残留，不误杀）
 
