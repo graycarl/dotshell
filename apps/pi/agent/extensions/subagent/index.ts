@@ -23,8 +23,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@mariozechner/pi-agent-core";
-import type { Message } from "@mariozechner/pi-ai";
-import { StringEnum } from "@mariozechner/pi-ai";
+import { type AssistantMessage, type Message, StringEnum } from "@mariozechner/pi-ai";
 import { type ExtensionAPI, getMarkdownTheme } from "@mariozechner/pi-coding-agent";
 import type { SessionEntry } from "@mariozechner/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@mariozechner/pi-tui";
@@ -81,6 +80,7 @@ interface RunAgentOptions {
 	run?: PersistedRun;
 	signal?: AbortSignal;
 	onUpdate?: OnUpdateCallback;
+	onUsage: (message: AssistantMessage, note: string) => void;
 	makeDetails: (results: SingleResult[]) => AgentDetails;
 }
 
@@ -642,7 +642,7 @@ function buildResumePrompt(message: string): string {
 type OnUpdateCallback = (partial: AgentToolResult<AgentDetails>) => void;
 
 async function runAgent(defaultCwd: string, spec: AgentSpec, options: RunAgentOptions): Promise<SingleResult> {
-	const { task, prompt, parentModel, forkContext, signal, onUpdate, makeDetails, run } = options;
+	const { task, prompt, parentModel, forkContext, signal, onUpdate, onUsage, makeDetails, run } = options;
 	const isFork = !!forkContext && forkContext.entries.length > 0;
 	const effectiveModel = spec.model ?? parentModel;
 	const agentId = run?.agentId;
@@ -743,6 +743,10 @@ async function runAgent(defaultCwd: string, spec: AgentSpec, options: RunAgentOp
 							currentResult.usage.cacheWrite += usage.cacheWrite || 0;
 							currentResult.usage.cost += usage.cost?.total || 0;
 							currentResult.usage.contextTokens = usage.totalTokens || 0;
+							// Only new responses from this process, never forked/resumed history.
+							if (usage.totalTokens > 0 || (usage.cost?.total ?? 0) > 0) {
+								onUsage(msg, agentId ?? spec.name);
+							}
 						}
 						if (!currentResult.model && msg.model) currentResult.model = msg.model;
 						if (msg.stopReason) currentResult.stopReason = msg.stopReason;
@@ -1013,6 +1017,22 @@ function formatAgentList(
 }
 
 export default function (pi: ExtensionAPI) {
+	const onUsage = (message: AssistantMessage, note: string) => {
+		try {
+			// Usage recording was added in Pi 1.8.0.
+			pi.appendUsage?.({
+				kind: "subagent",
+				provider: message.provider,
+				model: message.responseModel ?? message.model,
+				usage: message.usage,
+				note,
+			});
+		} catch (error) {
+			// A bookkeeping failure must not escape the child stdout handler.
+			console.warn("[subagent] Could not record usage:", error);
+		}
+	};
+
 	pi.registerTool({
 		name: SPAWN_SUBAGENT_TOOL,
 		label: "Spawn Subagent",
@@ -1097,6 +1117,7 @@ export default function (pi: ExtensionAPI) {
 						parentModel,
 						signal,
 						onUpdate,
+						onUsage,
 						makeDetails,
 					},
 				);
@@ -1215,6 +1236,7 @@ export default function (pi: ExtensionAPI) {
 						forkContext,
 						signal,
 						onUpdate,
+						onUsage,
 						makeDetails,
 					},
 				);
@@ -1354,6 +1376,7 @@ export default function (pi: ExtensionAPI) {
 							run: { agentId: params.agentId, dir, sessionFile },
 							signal,
 							onUpdate,
+							onUsage,
 							makeDetails,
 						},
 					);

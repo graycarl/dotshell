@@ -10,7 +10,7 @@
 - **并发**：同一 assistant turn 内发起多个 `spawn_subagent` 调用即可并发；进程级信号量最多同时运行 4 个子进程，超出的排队。
 - **流式输出**：实时显示子 agent 的工具调用与文本进度。
 - **Markdown 渲染**：展开视图（Ctrl+O）以 Markdown 渲染最终输出。
-- **用量统计**：每个子 agent 的轮数、tokens、缓存读写、费用与上下文占用。
+- **用量统计**：工具卡片显示每个子 agent 的轮数、tokens、缓存读写、费用与上下文占用；Pi 1.8.0+ 也会把子 agent 的 assistant 用量计入父会话。
 - **中止支持**：Ctrl+C 会向子进程发送 SIGTERM，5 秒后仍未退出则 SIGKILL。
 
 ## 目录结构
@@ -177,6 +177,12 @@ worker 会带着自己上一轮读过的文件、写过的代码继续修，不�
 - `edit ~/path` — edit
 - `ls ~/path`、`find pattern in ~/path`、`grep /pattern/ in ~/path`
 - 其他工具：`名称 {json 参数预览，最多 50 字符}`
+
+### 父会话用量
+
+Pi 1.8.0+ 使用 `pi.appendUsage()` 将 `spawn_subagent`、`fork_subagent`、`resume_subagent` 本次收到的 assistant 用量按实际模型计入父会话底栏及 `/session`。fork 继承的历史和 resume 的旧轮次不重复记账；子进程失败或取消前已上报的用量仍然计入。自动压缩、缓存预热和独立工具用量不在此统计范围内。
+
+这些记录不进入模型上下文，不影响实际账单；跨父子会话文件汇总时，不要再将同一笔用量相加。旧版 Pi 仍只在工具卡片显示用量。
 
 ## Agent 定义
 
